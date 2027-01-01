@@ -1,4 +1,4 @@
-import 'lexer.dart';
+ ,import 'lexer.dart';
 import 'debugger.dart';
 
 abstract class ASTNode {}
@@ -106,6 +106,45 @@ class ReturnStmt extends Stmt {
 class CallStmt extends Stmt {
   final CallExpr call;
   CallStmt(this.call, int line) : super(line);
+}
+
+// === Instructions & Expressions Fichiers ===
+class OpenFileStmt extends Stmt {
+  final Expr pathExpr;
+  final Expr channelExpr;
+  final String mode; // 'lecture', 'ecriture', 'ajout'
+  OpenFileStmt(this.pathExpr, this.channelExpr, this.mode, int line)
+      : super(line);
+}
+
+class ReadFileStmt extends Stmt {
+  final Expr channelExpr;
+  final String varName;
+  final Expr? indexExpr;
+  ReadFileStmt(this.channelExpr, this.varName, this.indexExpr, int line)
+      : super(line);
+}
+
+class WriteFileStmt extends Stmt {
+  final Expr channelExpr;
+  final Expr valueExpr;
+  WriteFileStmt(this.channelExpr, this.valueExpr, int line) : super(line);
+}
+
+class SeekFileStmt extends Stmt {
+  final Expr channelExpr;
+  final Expr lineExpr;
+  SeekFileStmt(this.channelExpr, this.lineExpr, int line) : super(line);
+}
+
+class CloseFileStmt extends Stmt {
+  final Expr channelExpr;
+  CloseFileStmt(this.channelExpr, int line) : super(line);
+}
+
+class EofExpr extends Expr {
+  final Expr channelExpr;
+  EofExpr(this.channelExpr, int line) : super(line);
 }
 
 // === Declarations ===
@@ -307,8 +346,10 @@ class Parser {
       } else {
         consume('debut', "Le bloc principal doit commencer par 'Debut'");
       }
+      _rejectSemicolon('Debut');
       List<Stmt> mainBody = parseBlock({'fin'});
       consume('fin', "Le bloc principal doit se terminer par 'Fin'");
+      _rejectSemicolon('Fin');
 
       // Déclarations de haut niveau autorisées aussi APRÈS le programme
       while (match(TokenType.punctuation, ';')) {}
@@ -350,6 +391,16 @@ class Parser {
 
   List<VarDecl> parseVarDecls() {
     List<VarDecl> vars = [];
+    // ';' immédiatement après Var/Variables → erreur claire, on le consume et on continue
+    if (current.type == TokenType.punctuation && current.value == ';') {
+      debugger.reportError(
+        "Le point-virgule ';' ne doit pas être placé après 'Var' ou 'Variables'. "
+        "Écrivez vos déclarations directement après le mot-clé.",
+        current.line,
+        current.column,
+      );
+      while (match(TokenType.punctuation, ';')) {}
+    }
     while (current.type == TokenType.identifier &&
         current.value.toLowerCase() != 'type') {
       List<String> names = [];
@@ -380,9 +431,24 @@ class Parser {
 
       String type = current.value;
       advance(); // consume type
-      // ';' optionnel (style ligne-par-ligne)
-      match(TokenType.punctuation, ';');
-      while (match(TokenType.punctuation, ';')) {}
+      // ';' obligatoire après chaque déclaration de variable
+      if (current.type == TokenType.punctuation && current.value == ';') {
+        advance();
+        while (match(TokenType.punctuation, ';')) {}
+      } else {
+        final v = current.value.toLowerCase();
+        final isBlockEnd = v == 'debut' || v == 'début' || v == 'fin' ||
+            v == 'finfonction' || v == 'finproc' || v == 'finprocédure' ||
+            v == 'finprocedure' || v == 'finstruct' ||
+            current.type == TokenType.eof;
+        if (!isBlockEnd) {
+          debugger.reportError(
+            "Le point-virgule ';' est obligatoire après la déclaration de variable.",
+            current.line,
+            current.column,
+          );
+        }
+      }
 
       for (var name in names) {
         vars.add(
@@ -437,14 +503,27 @@ class Parser {
     } else {
       consume('debut', "Attendu 'Debut' pour la fonction/procédure");
     }
-    List<Stmt> body = parseBlock({'fin', 'finproc', 'finfonction'});
-    // Terminateur : Fin / FinProc / FinFonction
+    _rejectSemicolon('Debut');
+    List<Stmt> body = parseBlock({
+      'fin',
+      'finproc',
+      'finprocédure',
+      'finprocedure',
+      'finfonction',
+    });
+    // Terminateur : Fin / FinProc / FinProcédure / FinFonction
     final term = current.value.toLowerCase();
-    if (term == 'fin' || term == 'finproc' || term == 'finfonction') {
+    if (term == 'fin' ||
+        term == 'finproc' ||
+        term == 'finprocédure' ||
+        term == 'finprocedure' ||
+        term == 'finfonction') {
+      final termValue = current.value;
       advance();
+      _rejectSemicolon(termValue);
     } else {
       debugger.reportError(
-        "Attendu 'Fin', 'FinProc' ou 'FinFonction'",
+        "Attendu 'Fin', 'FinProcédure', 'FinProc' ou 'FinFonction'",
         current.line,
         current.column,
       );
@@ -602,13 +681,26 @@ class Parser {
         length = int.tryParse(current.value) ?? 0;
         advance();
       }
-      // ';' optionnel (style ligne-par-ligne)
-      match(TokenType.punctuation, ';');
+      // ';' obligatoire après chaque champ de structure
+      if (current.type == TokenType.punctuation && current.value == ';') {
+        advance();
+      } else {
+        final v = current.value.toLowerCase();
+        if (v != 'finstruct' && v != 'fin' && current.type != TokenType.eof) {
+          debugger.reportError(
+            "Le point-virgule ';' est obligatoire après la déclaration du champ '$fname'.",
+            current.line,
+            current.column,
+          );
+        }
+      }
       fields.add(StructField(fname, ftype, length));
     }
     final term = current.value.toLowerCase();
     if (term == 'finstruct' || term == 'fin') {
+      final termValue = current.value;
       advance();
+      _rejectSemicolon(termValue);
     } else {
       debugger.reportError(
         "Attendu 'FinStruct'",
@@ -619,6 +711,55 @@ class Parser {
     return StructDecl(name, fields);
   }
 
+  /// Signale une erreur si un ';' parasite suit un mot-clé structurel
+  /// (Debut, Fin, FinSi, FinPour, FinTantQue, FinFonction, FinProcédure…).
+  /// Le ';' est quand même consommé pour limiter la cascade d'erreurs.
+  void _rejectSemicolon(String keyword) {
+    if (current.type == TokenType.punctuation && current.value == ';') {
+      debugger.reportError(
+        "Le point-virgule ';' n'est pas autorisé après '$keyword'.",
+        current.line,
+        current.column,
+      );
+      while (match(TokenType.punctuation, ';')) {}
+    }
+  }
+
+  /// Exige un point-virgule à la fin d'une instruction simple.
+  /// Le ';' est OBLIGATOIRE : sans lui, l'instruction est rejetée avec une
+  /// erreur claire (ligne/colonne) au lieu d'être acceptée silencieusement.
+  void expectSemicolon(int stmtLine) {
+    if (match(TokenType.punctuation, ';')) return;
+    final v = current.value.toLowerCase();
+    final isBlockEnd = v == 'fin' ||
+        v == 'finsi' ||
+        v == 'finpour' ||
+        v == 'fintantque' ||
+        v == 'sinon' ||
+        v == 'finfonction' ||
+        v == 'finproc' ||
+        v == 'finprocédure' ||
+        v == 'finprocedure' ||
+        v == 'finstruct' ||
+        v == 'debut' ||
+        v == 'début' ||
+        current.type == TokenType.eof;
+    if (!isBlockEnd) {
+      debugger.reportError(
+        "Le point-virgule ';' est obligatoire à la fin de cette instruction (ligne $stmtLine). "
+        "Veuillez terminer l'instruction par ';'.",
+        stmtLine,
+        current.column,
+      );
+    } else {
+      debugger.reportError(
+        "Le point-virgule ';' est obligatoire à la fin de l'instruction de la ligne $stmtLine.",
+        stmtLine,
+        current.column,
+      );
+    }
+  }
+
   List<Stmt> parseBlock(Set<String> endKeywords) {
     List<Stmt> stmts = [];
     while (current.type != TokenType.eof &&
@@ -626,8 +767,6 @@ class Parser {
         current.value.toLowerCase() != 'sinon') {
       if (match(TokenType.punctuation, ';')) continue;
       stmts.add(parseStmt());
-      // On accepte un point-virgule optionnel après les blocs (FinPour, FinSi, etc.)
-      match(TokenType.punctuation, ';');
     }
     return stmts;
   }
@@ -636,6 +775,7 @@ class Parser {
     if (match(TokenType.keyword, 'si')) {
       Expr cond = parseExpr();
       consume('alors', "Attendu 'Alors' après la condition");
+      _rejectSemicolon('Alors');
       List<Stmt> thenB = [];
       List<Stmt> elseB = [];
 
@@ -644,24 +784,26 @@ class Parser {
           current.value.toLowerCase() != 'finsi') {
         if (match(TokenType.punctuation, ';')) continue;
         thenB.add(parseStmt());
-        match(TokenType.punctuation, ';');
       }
 
       if (match(TokenType.keyword, 'sinon')) {
+        _rejectSemicolon('Sinon');
         while (current.type != TokenType.eof &&
             current.value.toLowerCase() != 'finsi') {
           if (match(TokenType.punctuation, ';')) continue;
           elseB.add(parseStmt());
-          match(TokenType.punctuation, ';');
         }
       }
       consume('finsi', "Attendu 'FinSi'");
+      _rejectSemicolon('FinSi');
       return IfStmt(cond, thenB, elseB, previous.line);
     } else if (match(TokenType.keyword, 'tant que')) {
       Expr cond = parseExpr();
       consume('faire', "Attendu 'Faire'");
+      _rejectSemicolon('Faire');
       List<Stmt> body = parseBlock({'fintantque'});
       consume('fintantque', "Attendu 'FinTantQue'");
+      _rejectSemicolon('FinTantQue');
       return WhileStmt(cond, body, previous.line);
     } else if (match(TokenType.keyword, 'pour')) {
       String id = current.value;
@@ -678,19 +820,20 @@ class Parser {
       }
       Expr end = parseExpr();
 
-      // On rend le 'faire' optionnel pour supporter "pour i de 1 a n"
       if (current.value.toLowerCase() == 'faire') {
         advance();
+        _rejectSemicolon('Faire');
       }
 
       List<Stmt> body = parseBlock({'finpour'});
       consume('finpour', "Attendu 'FinPour'");
+      _rejectSemicolon('FinPour');
       return ForStmt(id, start, end, body, previous.line);
     } else if (match(TokenType.keyword, 'répéter')) {
       List<Stmt> body = parseBlock({"jusqu'à"});
       consume("jusqu'à", "Attendu 'Jusqu''à'");
       Expr cond = parseExpr();
-      // On tolère 'jusqu'a' comme fin de bloc, mais ce n'est pas une instruction simple, donc on ne force pas ';' ici
+      expectSemicolon(previous.line);
       return RepeatStmt(body, cond, previous.line);
     } else if (match(TokenType.keyword, 'lire')) {
       consume('(', "Attendu '('");
@@ -716,8 +859,7 @@ class Parser {
         reads.add(ReadStmt(nextId, nextIdx, current.line));
       }
       consume(')', "Attendu ')'");
-      // ';' optionnel (style ligne-par-ligne)
-      match(TokenType.punctuation, ';');
+      expectSemicolon(previous.line);
       if (reads.length == 1) return reads.first;
       return MultiReadStmt(reads, previous.line);
     } else if (match(TokenType.keyword, 'ecrire')) {
@@ -728,17 +870,115 @@ class Parser {
         args.add(parseExpr());
       }
       consume(')', "Attendu ')'");
-      // ';' optionnel (style ligne-par-ligne)
-      match(TokenType.punctuation, ';');
+      expectSemicolon(previous.line);
       return WriteStmt(args, previous.line);
     } else if (match(TokenType.keyword, 'retourner')) {
       Expr? e;
-      if (current.type != TokenType.keyword && current.type != TokenType.eof) {
+      if (current.type == TokenType.punctuation &&
+          current.value == '(' &&
+          peek(1)?.type == TokenType.punctuation &&
+          peek(1)?.value == ')') {
+        advance(); // '('
+        advance(); // ')'
+      } else if (current.type != TokenType.keyword &&
+          current.type != TokenType.eof &&
+          !(current.type == TokenType.punctuation && current.value == ';')) {
         e = parseExpr();
       }
-      // ';' optionnel (style ligne-par-ligne)
-      match(TokenType.punctuation, ';');
+      expectSemicolon(previous.line);
       return ReturnStmt(e, previous.line);
+    } else if (match(TokenType.keyword, 'ouvrir')) {
+      final lineNum = previous.line;
+      final pathExpr = parseExpr();
+      if (current.value.toLowerCase() == 'en') {
+        advance();
+      } else {
+        debugger.reportError(
+          "Attendu 'en' après le nom du fichier dans Ouvrir",
+          current.line,
+          current.column,
+        );
+      }
+      final channelExpr = parseExpr();
+      if (current.value.toLowerCase() == 'en') {
+        advance();
+      } else {
+        debugger.reportError(
+          "Attendu 'en' avant le mode d'ouverture (Lecture, Ecriture ou Ajout)",
+          current.line,
+          current.column,
+        );
+      }
+      final mode = current.value.toLowerCase();
+      if (mode == 'lecture' ||
+          mode == 'ecriture' ||
+          mode == 'écriture' ||
+          mode == 'ajout') {
+        advance();
+      } else {
+        debugger.reportError(
+          "Mode d'ouverture invalide '${current.value}' (attendu : Lecture, Ecriture ou Ajout)",
+          current.line,
+          current.column,
+        );
+      }
+      expectSemicolon(lineNum);
+      return OpenFileStmt(pathExpr, channelExpr, mode, lineNum);
+    } else if (match(TokenType.keyword, 'lirefichier')) {
+      final lineNum = previous.line;
+      final hasParens = match(TokenType.punctuation, '(');
+      final channelExpr = parseExpr();
+      consume(',', "Attendu ',' après le numéro de canal dans LireFichier");
+      if (current.type != TokenType.identifier) {
+        debugger.reportError(
+          "Attendu un nom de variable après ',' dans LireFichier",
+          current.line,
+          current.column,
+        );
+      }
+      final varName = current.value;
+      advance();
+      Expr? idx;
+      if (match(TokenType.punctuation, '[')) {
+        idx = parseExpr();
+        consume(']', "Attendu ']'");
+      }
+      if (hasParens) {
+        consume(')', "Attendu ')'");
+      }
+      expectSemicolon(lineNum);
+      return ReadFileStmt(channelExpr, varName, idx, lineNum);
+    } else if (match(TokenType.keyword, 'ecrirefichier')) {
+      final lineNum = previous.line;
+      final hasParens = match(TokenType.punctuation, '(');
+      final channelExpr = parseExpr();
+      consume(',', "Attendu ',' après le numéro de canal dans EcrireFichier");
+      final valueExpr = parseExpr();
+      if (hasParens) {
+        consume(')', "Attendu ')'");
+      }
+      expectSemicolon(lineNum);
+      return WriteFileStmt(channelExpr, valueExpr, lineNum);
+    } else if (match(TokenType.keyword, 'positionnerfichier')) {
+      final lineNum = previous.line;
+      final hasParens = match(TokenType.punctuation, '(');
+      final channelExpr = parseExpr();
+      consume(',', "Attendu ',' après le numéro de canal dans PositionnerFichier");
+      final targetLineExpr = parseExpr();
+      if (hasParens) {
+        consume(')', "Attendu ')'");
+      }
+      expectSemicolon(lineNum);
+      return SeekFileStmt(channelExpr, targetLineExpr, lineNum);
+    } else if (match(TokenType.keyword, 'fermer')) {
+      final lineNum = previous.line;
+      final hasParens = match(TokenType.punctuation, '(');
+      final channelExpr = parseExpr();
+      if (hasParens) {
+        consume(')', "Attendu ')'");
+      }
+      expectSemicolon(lineNum);
+      return CloseFileStmt(channelExpr, lineNum);
     } else if (current.type == TokenType.identifier) {
       String id = current.value;
       advance();
@@ -752,8 +992,7 @@ class Parser {
           }
           consume(')', "Attendu ')'");
         }
-        // ';' optionnel (style ligne-par-ligne)
-        match(TokenType.punctuation, ';');
+        expectSemicolon(previous.line);
         return CallStmt(CallExpr(id, args, previous.line), previous.line);
       }
 
@@ -769,8 +1008,7 @@ class Parser {
         if (match(TokenType.operator, '←') ||
             match(TokenType.operator, '<-')) {
           Expr val = parseExpr();
-          // ';' optionnel (style ligne-par-ligne)
-          match(TokenType.punctuation, ';');
+          expectSemicolon(previous.line);
           return FieldAssignStmt(
             VarExpr(id, idx, previous.line),
             field,
@@ -786,8 +1024,7 @@ class Parser {
       }
       if (match(TokenType.operator, '←') || match(TokenType.operator, '<-')) {
         Expr val = parseExpr();
-        // ';' optionnel (style ligne-par-ligne)
-        match(TokenType.punctuation, ';');
+        expectSemicolon(previous.line);
         return AssignStmt(id, idx, val, previous.line);
       }
     }
@@ -900,6 +1137,14 @@ class Parser {
     }
     if (match(TokenType.keyword, 'faux')) {
       return LiteralExpr(false, previous.line);
+    }
+    if (match(TokenType.keyword, 'eof') ||
+        match(TokenType.keyword, 'finfichier')) {
+      final lineNum = previous.line;
+      consume('(', "Attendu '(' après EOF / FinFichier");
+      final channelExpr = parseExpr();
+      consume(')', "Attendu ')'");
+      return EofExpr(channelExpr, lineNum);
     }
     if (match(TokenType.identifier)) {
       String id = previous.value;
